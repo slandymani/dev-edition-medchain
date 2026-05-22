@@ -1,0 +1,32 @@
+# Dockerfile.node — builds medchaind + devctl
+# Build context: ~/go/src/github.com/slandymani/  (parent of both repos)
+# Run: docker compose -f dev-edition-medchain/docker-compose.yml build
+FROM golang:1.26-alpine AS builder
+
+RUN apk add --no-cache git make
+
+ENV CGO_ENABLED=0
+
+WORKDIR /workspace
+
+# Copy both repos into build context
+COPY medchain/     ./medchain/
+COPY hospital-svc/ ./hospital-svc/
+
+# Build medchaind
+WORKDIR /workspace/medchain
+RUN go build -o /out/medchaind ./cmd/medchaind
+
+# Build devctl (needs hospital-svc; replace directive handles medchain ref)
+WORKDIR /workspace/hospital-svc
+RUN go build -o /out/devctl ./cmd/devctl
+
+# ── runtime image ──────────────────────────────────────────────────────────────
+FROM alpine:3.21
+
+RUN apk add --no-cache bash curl jq
+
+COPY --from=builder /out/medchaind /usr/local/bin/medchaind
+COPY --from=builder /out/devctl    /usr/local/bin/devctl
+
+ENTRYPOINT ["medchaind"]

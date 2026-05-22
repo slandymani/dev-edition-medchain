@@ -1,0 +1,29 @@
+# Dockerfile.svc — builds hospitald + hospitalctl + devctl
+# Build context: ~/go/src/github.com/slandymani/  (parent of both repos)
+FROM golang:1.26-alpine AS builder
+
+RUN apk add --no-cache git
+
+ENV CGO_ENABLED=0
+
+WORKDIR /workspace
+COPY medchain/     ./medchain/
+COPY hospital-svc/ ./hospital-svc/
+
+WORKDIR /workspace/hospital-svc
+RUN go build -o /out/hospitald   ./cmd/hospitald
+RUN go build -o /out/hospitalctl ./cmd/hospitalctl
+RUN go build -o /out/devctl      ./cmd/devctl
+
+# ── runtime image ──────────────────────────────────────────────────────────────
+FROM alpine:3.21
+
+RUN apk add --no-cache bash curl jq
+
+COPY --from=builder /out/hospitald   /usr/local/bin/hospitald
+COPY --from=builder /out/hospitalctl /usr/local/bin/hospitalctl
+COPY --from=builder /out/devctl      /usr/local/bin/devctl
+
+EXPOSE 8080 9080
+
+ENTRYPOINT ["/bin/bash", "/scripts/svc-entrypoint.sh"]

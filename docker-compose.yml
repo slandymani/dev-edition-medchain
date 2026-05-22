@@ -1,0 +1,262 @@
+name: medchain-dev
+
+# Build context is the parent slandymani/ directory so both repos are available.
+# Run from ~/go/src/github.com/slandymani/:
+#   docker compose -f dev-edition-medchain/docker-compose.yml up --build
+
+x-node-base: &node-base
+  build:
+    context: ..
+    dockerfile: dev-edition-medchain/Dockerfile.node
+  restart: unless-stopped
+  networks:
+    - medchain
+
+x-svc-base: &svc-base
+  build:
+    context: ..
+    dockerfile: dev-edition-medchain/Dockerfile.svc
+  restart: unless-stopped
+  networks:
+    - medchain
+
+x-backend-env: &backend-env
+  HOSPITAL_CHAIN_ID: medchain-devnet-1
+  HOSPITAL_CHAIN_GRPC: validator1:9090
+  HOSPITAL_CHAIN_WS: ws://validator1:26657/websocket
+  HOSPITAL_MINIO_ACCESS_KEY: minioadmin
+  HOSPITAL_MINIO_SECRET_KEY: minioadmin
+  HOSPITAL_KEYRING_BACKEND: test
+  HOSPITAL_KEYRING_KEY_NAME: hospital-admin
+  HOSPITAL_HTTP_LISTEN: "0.0.0.0:8080"
+  HOSPITAL_LOG_LEVEL: info
+  HOSPITAL_LOG_FORMAT: text
+
+services:
+
+  # ── genesis initialiser (one-shot) ──────────────────────────────────────────
+
+  genesis-init:
+    <<: *node-base
+    restart: "no"
+    entrypoint: ["bash", "/scripts/node-init.sh"]
+    environment:
+      CHAIN_ID: medchain-devnet-1
+      DATA_DIR: /data
+    volumes:
+      - chain-data:/data
+      - ./scripts:/scripts:ro
+    healthcheck:
+      test: ["CMD", "test", "-f", "/data/.init-done"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+      start_period: 5s
+
+  # ── validator nodes ──────────────────────────────────────────────────────────
+
+  validator1:
+    <<: *node-base
+    depends_on:
+      genesis-init:
+        condition: service_completed_successfully
+    command:
+      - start
+      - --home=/data/validator1
+      - --log_level=info
+      - --rpc.laddr=tcp://0.0.0.0:26657
+      - --grpc.address=0.0.0.0:9090
+      - --api.address=tcp://0.0.0.0:1317
+    volumes:
+      - chain-data:/data
+      - ./scripts:/scripts:ro
+    ports:
+      - "26657:26657"
+      - "1317:1317"
+      - "9090:9090"
+
+  validator2:
+    <<: *node-base
+    depends_on:
+      genesis-init:
+        condition: service_completed_successfully
+    command:
+      - start
+      - --home=/data/validator2
+      - --log_level=info
+      - --rpc.laddr=tcp://0.0.0.0:26667
+      - --grpc.address=0.0.0.0:9091
+      - --api.address=tcp://0.0.0.0:1327
+    volumes:
+      - chain-data:/data
+    ports:
+      - "26667:26667"
+      - "1327:1327"
+      - "9091:9091"
+
+  validator3:
+    <<: *node-base
+    depends_on:
+      genesis-init:
+        condition: service_completed_successfully
+    command:
+      - start
+      - --home=/data/validator3
+      - --log_level=info
+      - --rpc.laddr=tcp://0.0.0.0:26677
+      - --grpc.address=0.0.0.0:9092
+      - --api.address=tcp://0.0.0.0:1337
+    volumes:
+      - chain-data:/data
+    ports:
+      - "26677:26677"
+      - "1337:1337"
+      - "9092:9092"
+
+  # ── hospital 1 ───────────────────────────────────────────────────────────────
+
+  hospital1-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks:
+      - medchain
+    environment:
+      POSTGRES_USER: medchain
+      POSTGRES_PASSWORD: medchain
+      POSTGRES_DB: hospital1
+    volumes:
+      - hospital1-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medchain -d hospital1"]
+      interval: 5s
+      retries: 10
+
+  hospital1-storage:
+    image: minio/minio:latest
+    restart: unless-stopped
+    networks:
+      - medchain
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9002"
+    volumes:
+      - hospital1-minio-data:/data
+    ports:
+      - "9001:9000"
+      - "9002:9002"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      retries: 10
+
+  hospital1:
+    <<: *svc-base
+    depends_on:
+      hospital1-db:
+        condition: service_healthy
+      hospital1-storage:
+        condition: service_healthy
+      genesis-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *backend-env
+      HOSPITAL_HOSPITAL_ID: hospital1
+      HOSPITAL_CHAIN_HOSPITAL_ID: "1"
+      HOSPITAL_POSTGRES_DSN: postgresql://medchain:medchain@hospital1-db:5432/hospital1?sslmode=disable
+      HOSPITAL_MINIO_ENDPOINT: hospital1-storage:9000
+      # keyring dir is shared chain-data volume; hospital-admin key is at account index 3
+      HOSPITAL_KEYRING_DIR: /keyring
+      DEVCTL_MNEMONIC: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+      DEVCTL_ACCOUNT: "3"
+      DEVCTL_DOCTOR_ACCOUNTS: "5"
+    volumes:
+      - chain-data:/data:ro
+      - hospital1-keyring:/keyring
+      - ./scripts:/scripts:ro
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      retries: 10
+
+  # ── hospital 2 ───────────────────────────────────────────────────────────────
+
+  hospital2-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks:
+      - medchain
+    environment:
+      POSTGRES_USER: medchain
+      POSTGRES_PASSWORD: medchain
+      POSTGRES_DB: hospital2
+    volumes:
+      - hospital2-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medchain -d hospital2"]
+      interval: 5s
+      retries: 10
+
+  hospital2-storage:
+    image: minio/minio:latest
+    restart: unless-stopped
+    networks:
+      - medchain
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9004"
+    volumes:
+      - hospital2-minio-data:/data
+    ports:
+      - "9003:9000"
+      - "9004:9004"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      retries: 10
+
+  hospital2:
+    <<: *svc-base
+    depends_on:
+      hospital2-db:
+        condition: service_healthy
+      hospital2-storage:
+        condition: service_healthy
+      genesis-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *backend-env
+      HOSPITAL_HOSPITAL_ID: hospital2
+      HOSPITAL_CHAIN_HOSPITAL_ID: "2"
+      HOSPITAL_POSTGRES_DSN: postgresql://medchain:medchain@hospital2-db:5432/hospital2?sslmode=disable
+      HOSPITAL_MINIO_ENDPOINT: hospital2-storage:9000
+      HOSPITAL_KEYRING_DIR: /keyring
+      DEVCTL_MNEMONIC: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+      DEVCTL_ACCOUNT: "4"
+      DEVCTL_DOCTOR_ACCOUNTS: "6,7"
+    volumes:
+      - chain-data:/data:ro
+      - hospital2-keyring:/keyring
+      - ./scripts:/scripts:ro
+    ports:
+      - "8082:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 10s
+      retries: 10
+
+networks:
+  medchain:
+    driver: bridge
+
+volumes:
+  chain-data:
+  hospital1-db-data:
+  hospital1-minio-data:
+  hospital1-keyring:
+  hospital2-db-data:
+  hospital2-minio-data:
+  hospital2-keyring:
